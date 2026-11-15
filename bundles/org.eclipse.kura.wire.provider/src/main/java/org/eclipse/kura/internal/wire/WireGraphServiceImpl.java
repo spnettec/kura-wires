@@ -42,6 +42,9 @@ import org.eclipse.kura.KuraException;
 import org.eclipse.kura.configuration.ComponentConfiguration;
 import org.eclipse.kura.configuration.ConfigurableComponent;
 import org.eclipse.kura.configuration.ConfigurationService;
+import org.eclipse.kura.configuration.ConfigurationRevisionService;
+import org.eclipse.kura.configuration.ConfigurationRevisionService.Reason;
+import org.eclipse.kura.configuration.ConfigurationRevisionService.Rejected;
 import org.eclipse.kura.core.configuration.ComponentConfigurationImpl;
 import org.eclipse.kura.core.configuration.metatype.Tocd;
 import org.eclipse.kura.marshalling.Marshaller;
@@ -91,6 +94,7 @@ public class WireGraphServiceImpl implements ConfigurableComponent, WireGraphSer
     private BundleContext bundleContext;
 
     private WireGraphConfiguration currentConfiguration;
+    private boolean conditionalOutcomeUncertain;
 
     private static final Filter WIRE_COMPONENT_FILTER = getWireComponentConfigurationFilter();
 
@@ -311,6 +315,190 @@ public class WireGraphServiceImpl implements ConfigurableComponent, WireGraphSer
 
     }
 
+    private ConfigurationRevisionService revisions() throws KuraException {
+        if (!(this.configurationService instanceof ConfigurationRevisionService service)) {
+            throw new Rejected(Reason.UNSUPPORTED);
+        }
+        return service;
+    }
+
+    @Override
+    public synchronized EditingView getForEditing(Set<String> additionalPids) throws KuraException {
+        if (this.conditionalOutcomeUncertain) { throw new Rejected(Reason.CONFLICT); }
+        if (additionalPids == null || additionalPids.size() > 512 || additionalPids.stream().anyMatch(java.util.Objects::isNull)) {
+            throw new Rejected(Reason.INVALID_ARGUMENT);
+        }
+        ConfigurationRevisionService revisionService = revisions();
+        ConfigurationRevisionService.ReadView graphRead = revisionService.readRevisionView(CONF_PID);
+        WireGraphConfiguration persisted = loadWireGraphConfiguration(graphRead.configuration().getConfigurationProperties());
+        if (persisted == null) { throw new Rejected(Reason.CONFLICT); }
+        Set<String> required = new HashSet<>(additionalPids);
+        required.add(CONF_PID);
+        Set<String> members = new HashSet<>();
+        for (WireComponentConfiguration component : persisted.getWireComponentConfigurations()) {
+            if (component == null || component.getConfiguration() == null
+                    || !members.add(component.getConfiguration().getPid())) { throw new Rejected(Reason.CONFLICT); }
+            required.add(component.getConfiguration().getPid());
+        }
+        Map<String, ConfigurationRevisionService.ReadView> views = revisionService.readRevisionViews(required);
+        if (!graphRead.revision().equals(views.get(CONF_PID).revision())) { throw new Rejected(Reason.CONFLICT); }
+        List<WireComponentConfiguration> components = new ArrayList<>();
+        for (WireComponentConfiguration component : persisted.getWireComponentConfigurations()) {
+            components.add(new WireComponentConfiguration(views.get(component.getConfiguration().getPid()).configuration(),
+                    new HashMap<>(component.getProperties())));
+        }
+        return new EditingView(new WireGraphConfiguration(fillRenderingPropertyDefaults(components),
+                new ArrayList<>(persisted.getWireConfigurations())), views);
+    }
+
+    @Override
+    public synchronized void updateIfUnchanged(WireGraphConfiguration newConfiguration,
+            List<ComponentConfiguration> additionalConfigurations, Map<String, String> expectedRevisions)
+            throws KuraException {
+        if (this.conditionalOutcomeUncertain) { throw new Rejected(Reason.CONFLICT); }
+        if (newConfiguration == null || additionalConfigurations == null || expectedRevisions == null
+                || !expectedRevisions.containsKey(CONF_PID)) { throw new Rejected(Reason.INVALID_ARGUMENT); }
+        Map<String, String> guards = new HashMap<>(expectedRevisions);
+        EditingView before = getForEditing(guards.keySet());
+        for (Map.Entry<String, String> guard : guards.entrySet()) {
+            if (guard.getValue() == null || !guard.getValue().matches("[0-9a-f]{64}")) {
+                throw new Rejected(Reason.INVALID_ARGUMENT);
+            }
+            if (!guard.getValue().equals(before.views().get(guard.getKey()).revision())) {
+                throw new Rejected(Reason.CONFLICT);
+            }
+        }
+        // A submitted baseline must cover removed members as well as the retained graph.
+        if (!guards.keySet().containsAll(before.views().keySet())) { throw new Rejected(Reason.CONFLICT); }
+        List<WireComponentConfiguration> components = copyAndValidateGraph(newConfiguration);
+        WireGraphConfiguration result = new WireGraphConfiguration(components,
+                new ArrayList<>(newConfiguration.getWireConfigurations()));
+        List<WireComponentConfiguration> current = before.graph().getWireComponentConfigurations();
+        Set<String> removed = getComponentsToDelete(current, components);
+        // A brand-new WireAsset is not an existing factory deletion. Existing assets
+        // outside the old graph are guarded through the additional paired views.
+        removed.removeIf(pid -> !before.views().containsKey(pid));
+        Set<String> oldMembers = current.stream().map(c -> c.getConfiguration().getPid()).collect(Collectors.toSet());
+        List<ConfigurationRevisionService.Creation> creations = new ArrayList<>();
+        List<ComponentConfiguration> updates = new ArrayList<>();
+        Set<String> allPids = new HashSet<>();
+        for (WireComponentConfiguration component : components) {
+            ComponentConfiguration config = component.getConfiguration();
+            String pid = config.getPid(); allPids.add(pid);
+            if (!oldMembers.contains(pid) && before.views().containsKey(pid)) {
+                Object oldFactory = before.views().get(pid).configuration().getConfigurationProperties().get(SERVICE_FACTORYPID);
+                Object newFactory = config.getConfigurationProperties() == null ? null : config.getConfigurationProperties().get(SERVICE_FACTORYPID);
+                if (!WIRE_ASSET_FACTORY_PID.equals(oldFactory) || !WIRE_ASSET_FACTORY_PID.equals(newFactory)) {
+                    throw new Rejected(Reason.CONFLICT);
+                }
+            }
+            if (!oldMembers.contains(pid) || removed.contains(pid)) {
+                Map<String, Object> properties = config.getConfigurationProperties() == null ? null
+                        : new HashMap<>(config.getConfigurationProperties());
+                if (properties == null || !(properties.get(SERVICE_FACTORYPID) instanceof String factory)) {
+                    throw new Rejected(Reason.INVALID_ARGUMENT);
+                }
+                for (String name : Set.of(SERVICE_PID, KURA_SERVICE_PID, "component.id", "component.name", "service.bundleLocation")) {
+                    properties.remove(name);
+                }
+                properties.put(Constants.RECEIVER_PORT_COUNT_PROP_NAME.value(), component.getProperties().get(INPUT_PORT_COUNT));
+                properties.put(Constants.EMITTER_PORT_COUNT_PROP_NAME.value(), component.getProperties().get(OUTPUT_PORT_COUNT));
+                creations.add(new ConfigurationRevisionService.Creation(factory, pid, properties));
+            } else if (config.getConfigurationProperties() != null) {
+                updates.add(config);
+            }
+        }
+        for (ComponentConfiguration additional : new ArrayList<>(additionalConfigurations)) {
+            if (additional == null || !allPids.add(additional.getPid()) || CONF_PID.equals(additional.getPid())) {
+                throw new Rejected(Reason.INVALID_ARGUMENT);
+            }
+            updates.add(additional);
+        }
+        String json = marshal(result);
+        if (json == null) { throw new Rejected(Reason.INVALID_ARGUMENT); }
+        Map<String, Object> graphProperties = new HashMap<>(before.views().get(CONF_PID).configuration().getConfigurationProperties());
+        graphProperties.put(NEW_WIRE_GRAPH_PROPERTY, json);
+        updates.add(new ComponentConfigurationImpl(CONF_PID, null, graphProperties));
+        try {
+            revisions().applyConfigurationPlanIfUnchanged(updates, creations, removed, guards);
+        } catch (Rejected e) {
+            throw e; // The Core contract guarantees that Rejected precedes dispatch.
+        } catch (KuraException | RuntimeException e) {
+            this.conditionalOutcomeUncertain = true;
+            throw new KuraException(KuraErrorCode.CONFIGURATION_UPDATE, e);
+        } catch (Error e) {
+            this.conditionalOutcomeUncertain = true; throw e;
+        }
+        try {
+            // No tracker/WireAdmin action occurs until all Core baselines were admitted.
+            deleteWiresAfterAdmission(new HashSet<>(result.getWireConfigurations()), removed);
+            this.currentConfiguration = result;
+            // Keep the tracker open: an identical graph property can suppress the
+            // CM callback even when an asset was recreated. Its component callbacks
+            // and the ordinary graph callback create wires after this monitor exits.
+            // Submission is not a runtime health acknowledgement.
+        } catch (KuraException | RuntimeException e) {
+            this.conditionalOutcomeUncertain = true;
+            throw new KuraException(KuraErrorCode.CONFIGURATION_UPDATE, e);
+        } catch (Error e) {
+            this.conditionalOutcomeUncertain = true; throw e;
+        }
+    }
+
+    private List<WireComponentConfiguration> copyAndValidateGraph(WireGraphConfiguration graph) throws Rejected {
+        if (graph.getWireComponentConfigurations() == null || graph.getWireConfigurations() == null
+                || graph.getWireComponentConfigurations().size() > 511) { throw new Rejected(Reason.INVALID_ARGUMENT); }
+        Map<String, WireComponentConfiguration> members = new HashMap<>();
+        List<WireComponentConfiguration> result = new ArrayList<>();
+        for (WireComponentConfiguration component : graph.getWireComponentConfigurations()) {
+            if (component == null || component.getConfiguration() == null || component.getProperties() == null) {
+                throw new Rejected(Reason.INVALID_ARGUMENT);
+            }
+            ComponentConfiguration configuration = component.getConfiguration();
+            String pid = configuration.getPid();
+            if (pid == null || pid.isBlank() || CONF_PID.equals(pid) || members.containsKey(pid)) {
+                throw new Rejected(Reason.INVALID_ARGUMENT);
+            }
+            Map<String, Object> rendering = new HashMap<>(component.getProperties());
+            for (String key : List.of(INPUT_PORT_COUNT, OUTPUT_PORT_COUNT)) {
+                if (!(rendering.get(key) instanceof Integer count) || count < 0) {
+                    throw new Rejected(Reason.INVALID_ARGUMENT);
+                }
+            }
+            for (String key : List.of("position.x", "position.y")) {
+                Object value = rendering.get(key);
+                if (value != null && (!(value instanceof Number number) || !Double.isFinite(number.doubleValue()))) {
+                    throw new Rejected(Reason.INVALID_ARGUMENT);
+                }
+            }
+            ComponentConfiguration copied = new ComponentConfigurationImpl(pid, null,
+                    configuration.getConfigurationProperties() == null ? null : new HashMap<>(configuration.getConfigurationProperties()));
+            WireComponentConfiguration copy = new WireComponentConfiguration(copied, rendering);
+            members.put(pid, copy); result.add(copy);
+        }
+        Set<MultiportWireConfiguration> edges = new HashSet<>();
+        for (MultiportWireConfiguration edge : graph.getWireConfigurations()) {
+            if (edge == null || !members.containsKey(edge.getEmitterPid()) || !members.containsKey(edge.getReceiverPid())
+                    || edge.getEmitterPort() < 0 || edge.getReceiverPort() < 0
+                    || edge.getEmitterPort() >= (Integer) members.get(edge.getEmitterPid()).getProperties().get(OUTPUT_PORT_COUNT)
+                    || edge.getReceiverPort() >= (Integer) members.get(edge.getReceiverPid()).getProperties().get(INPUT_PORT_COUNT)
+                    || !edges.add(edge)) { throw new Rejected(Reason.INVALID_ARGUMENT); }
+        }
+        return fillRenderingPropertyDefaults(result);
+    }
+
+    private void deleteWiresAfterAdmission(Set<MultiportWireConfiguration> desired, Set<String> removed) throws KuraException {
+        try {
+            Wire[] wires = this.wireAdmin.getWires(null);
+            if (wires == null) { return; }
+            for (Wire wire : wires) {
+                MultiportWireConfiguration config = toWireConfiguration(wire);
+                if (config != null && (!desired.contains(config) || removed.contains(config.getEmitterPid())
+                        || removed.contains(config.getReceiverPid()))) { this.wireAdmin.deleteWire(wire); }
+            }
+        } catch (InvalidSyntaxException e) { throw new KuraException(KuraErrorCode.CONFIGURATION_UPDATE, e); }
+    }
+
     @Override
     public synchronized void update(WireGraphConfiguration newConfiguration) throws KuraException {
 
@@ -395,6 +583,7 @@ public class WireGraphServiceImpl implements ConfigurableComponent, WireGraphSer
 
         this.currentConfiguration = resultConfig;
         this.configurationService.updateConfigurations(componentConfigurations, true);
+        this.conditionalOutcomeUncertain = false;
     }
 
     private void validateComponentsToCreate(final List<WireComponentConfiguration> componentsToCreate)
@@ -547,6 +736,7 @@ public class WireGraphServiceImpl implements ConfigurableComponent, WireGraphSer
         this.configurationService.updateConfiguration(CONF_PID,
                 wireGraphServiceComponentConfig.getConfigurationProperties(), true);
         this.currentConfiguration = newWireGraphConfiguration;
+        this.conditionalOutcomeUncertain = false;
     }
 
     @Override
