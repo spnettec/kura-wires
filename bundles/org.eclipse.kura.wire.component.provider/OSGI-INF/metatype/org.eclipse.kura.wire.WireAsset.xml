@@ -8,7 +8,7 @@
      http://www.eclipse.org/legal/epl-v10.html
 -->
 <MetaData xmlns="http://www.osgi.org/xmlns/metatype/v1.2.0" localization="OSGI-INF/l10n/WireAsset">
-    <OCD id="org.eclipse.kura.asset" 
+    <OCD id="org.eclipse.kura.wire.WireAsset"
          name="%name" 
          description="%description">
 
@@ -89,7 +89,7 @@
            
     </OCD>
     
-    <Designate pid="org.eclipse.kura.asset" factoryPid="org.eclipse.kura.asset">
-        <Object ocdref="org.eclipse.kura.asset"/>
+    <Designate pid="org.eclipse.kura.wire.WireAsset" factoryPid="org.eclipse.kura.wire.WireAsset">
+        <Object ocdref="org.eclipse.kura.wire.WireAsset"/>
     </Designate>
 </MetaData>

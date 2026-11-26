@@ -190,34 +190,31 @@
                     </execution>
                 </executions>
             </plugin>
-            <plugin>
-                <groupId>io.github.git-commit-id</groupId>
-                <artifactId>git-commit-id-maven-plugin</artifactId>
-                <version>9.0.1</version>
-                <executions>
-                    <execution>
-                        <id>get-the-git-infos</id>
-                        <goals>
-                            <goal>revision</goal>
-                        </goals>
-                        <phase>initialize</phase>
-                    </execution>
-                </executions>
-                <configuration>
-                    <injectAllReactorProjects>true</injectAllReactorProjects>
-                    <generateGitPropertiesFile>false</generateGitPropertiesFile>
-                    <skipPoms>false</skipPoms>
-                    <includeOnlyProperties>
-                        <includeOnlyProperty>^git.commit.id.abbrev$</includeOnlyProperty>
-                    </includeOnlyProperties>
-                </configuration>
-            </plugin>
             <!-- Download wireadmin from Eclipse P2 -->
+            <!-- Read the HEAD belonging to this checkout, including linked worktrees. -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-antrun-plugin</artifactId>
                 <version>3.1.0</version>
                 <executions>
+                    <execution>
+                        <id>read-package-git-head</id>
+                        <phase>initialize</phase>
+                        <goals><goal>run</goal></goals>
+                        <configuration>
+                            <exportAntProperties>true</exportAntProperties>
+                            <target>
+                                <exec executable="git" dir="${project.basedir}" newenvironment="true"
+                                      failonerror="true" outputproperty="git.commit.id.abbrev">
+                                    <env key="PATH" value="${env.PATH}"/>
+                                    <arg value="rev-parse"/>
+                                    <arg value="--short=7"/>
+                                    <arg value="--verify"/>
+                                    <arg value="HEAD"/>
+                                </exec>
+                            </target>
+                        </configuration>
+                    </execution>
                     <execution>
                         <id>download-wireadmin</id>
                         <phase>generate-resources</phase>
@@ -276,9 +273,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.installation.dir.3s}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -287,9 +284,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.installation.dir.4s}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -298,9 +295,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.installation.dir.4s}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -309,9 +306,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.installation.dir.4s}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -320,9 +317,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.installation.dir.6s}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -331,9 +328,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.installation.dir.4s}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -342,9 +339,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.installation.dir.4s}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -353,9 +350,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.installation.dir.4s}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -364,9 +361,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.installation.dir.4s}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -375,9 +372,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.installation.dir.4s}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -386,9 +383,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.installation.dir.4s}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -397,9 +394,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.installation.dir.6s}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -408,9 +405,9 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.installation.dir.4s}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
                                 <data>
@@ -419,20 +416,31 @@
                                     <mapper>
                                         <type>perm</type>
                                         <prefix>${addon.installation.dir.4s}</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
-                                        <filemode>600</filemode>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>644</filemode>
                                     </mapper>
                                 </data>
-                                <!-- .data scripts for postinst/postrm -->
+                                <!-- Root-owned installer code; runtime .data is preserved -->
                                 <data>
                                     <src>${project.basedir}/src/main/resources/scripts/kura_wires_install.sh</src>
                                     <type>file</type>
                                     <mapper>
                                         <type>perm</type>
-                                        <prefix>/opt/eclipse/kura/.data</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/wires</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
+                                        <filemode>755</filemode>
+                                    </mapper>
+                                </data>
+                                <data>
+                                    <src>${project.basedir}/src/main/resources/scripts/sibling_registry.sh</src>
+                                    <type>file</type>
+                                    <mapper>
+                                        <type>perm</type>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/wires</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
                                         <filemode>755</filemode>
                                     </mapper>
                                 </data>
@@ -441,9 +449,9 @@
                                     <type>file</type>
                                     <mapper>
                                         <type>perm</type>
-                                        <prefix>/opt/eclipse/kura/.data</prefix>
-                                        <user>kurad</user>
-                                        <group>kurad</group>
+                                        <prefix>/opt/eclipse/kura/libexec/addons/wires</prefix>
+                                        <user>root</user>
+                                        <group>root</group>
                                         <filemode>755</filemode>
                                     </mapper>
                                 </data>
