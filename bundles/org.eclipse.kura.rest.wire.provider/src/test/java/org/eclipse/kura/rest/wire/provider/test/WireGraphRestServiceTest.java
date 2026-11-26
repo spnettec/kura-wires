@@ -1000,4 +1000,30 @@ public class WireGraphRestServiceTest extends RestGraphFixture {
                 "{\"components\":[{\"pid\":\"testAsset\",\"factoryPid\":\"org.eclipse.kura.wire.WireAsset\"}]}");
     }
 
+
+    @Test
+    public void updateConfigRejectsReplacingDriverWithAsset() {
+        givenFactoryComponent(
+                TEST_DRIVER_PID, TEST_DRIVER_FACTORY_PID, Collections.singletonMap("test.property", "bar"));
+
+        whenRequestIsPerformed(
+                new MethodSpec("PUT"),
+                "/configs",
+                "{\n" //
+                        + "  \"configs\": [{\n" //
+                        + "      \"pid\": \"" + TEST_DRIVER_PID + "\",\n" //
+                        + "      \"properties\": {\n" //
+                        + "        \"service.factoryPid\": {\n" //
+                        + "          \"value\": \"" + WIRE_ASSET_FACTORY_PID + "\",\n" //
+                        + "          \"type\": \"STRING\"\n" //
+                        + "        }\n" //
+                        + "      }\n" //
+                        + "    }\n" //
+                        + "  ]}");
+
+        thenResponseCodeIs(400);
+        thenComponentConfigurationEquals(TEST_DRIVER_PID, "service.factoryPid", TEST_DRIVER_FACTORY_PID);
+        thenComponentConfigurationEquals(TEST_DRIVER_PID, "test.property", "bar");
+    }
+
 }
