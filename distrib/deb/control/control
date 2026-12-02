@@ -2,7 +2,7 @@ Package: [[package.name]]
 Version: [[package.version]]-[[package.revision]]
 Section: admin
 Priority: optional
-Pre-Depends: kura-core-osgi-api2
+Pre-Depends: kura-core-osgi-api2, kura-core-wire-script-engine-v1
 Conflicts: kura-core (<< 6.0.0+api2~)
 Depends: kura-core (>= 6.0.0~), kura-core (<< 7.0.0~), util-linux
 Architecture: [[deb.architecture]]

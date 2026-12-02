@@ -15,14 +15,13 @@ package org.eclipse.kura.wire.script.tools;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import org.eclipse.kura.wire.script.tools.filter.component.FilterComponent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 public class EngineProviderTest {
 
-    private EngineProvider engine = new EngineProvider() {
-
-    };
+    private final FilterComponent engine = new FilterComponent();
     private boolean isEngineInit = false;
 
     @org.junit.jupiter.api.AfterEach

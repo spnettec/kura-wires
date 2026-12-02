@@ -17,13 +17,13 @@ import java.util.Map;
 import java.util.Optional;
 
 import org.eclipse.kura.configuration.ConfigurableComponent;
+import org.eclipse.kura.script.wire.WireScriptEngine;
 import org.eclipse.kura.wire.WireComponent;
 import org.eclipse.kura.wire.WireEmitter;
 import org.eclipse.kura.wire.WireHelperService;
 import org.eclipse.kura.wire.WireReceiver;
 import org.eclipse.kura.wire.WireRecord;
 import org.eclipse.kura.wire.WireSupport;
-import org.eclipse.kura.wire.script.tools.EngineProvider;
 import org.osgi.framework.ServiceReference;
 import org.osgi.service.component.ComponentContext;
 import org.osgi.service.component.ComponentException;
@@ -31,7 +31,7 @@ import org.osgi.service.wireadmin.Wire;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-public class FilterComponent extends EngineProvider implements WireEmitter, WireReceiver, ConfigurableComponent {
+public class FilterComponent extends WireScriptEngine implements WireEmitter, WireReceiver, ConfigurableComponent {
 
     private static final Logger logger = LoggerFactory.getLogger(FilterComponent.class);
 
