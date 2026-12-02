@@ -6,3 +6,4 @@
 **/*.class
 **/.factorypath
 **/.checkstyle
+.DS_Store
