@@ -30,6 +30,7 @@ import java.util.Dictionary;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Hashtable;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -94,6 +95,7 @@ public class WireGraphServiceImpl implements ConfigurableComponent, WireGraphSer
     private BundleContext bundleContext;
 
     private WireGraphConfiguration currentConfiguration;
+    private boolean openingTracker;
     private boolean conditionalOutcomeUncertain;
 
     private static final Filter WIRE_COMPONENT_FILTER = getWireComponentConfigurationFilter();
@@ -158,7 +160,15 @@ public class WireGraphServiceImpl implements ConfigurableComponent, WireGraphSer
                         this.bundleContext, this);
                 this.wireComponentServiceTracker = new ServiceTracker<>(this.bundleContext, WireComponent.class,
                         wireComponentTrackerCustomizer);
-                this.wireComponentServiceTracker.open();
+                // open() replays every existing service synchronously under the updated() lock.
+                // Reconcile once below, after the complete set has been acquired. Concurrent
+                // registrations wait for the same monitor and still trigger a fresh reconciliation.
+                this.openingTracker = true;
+                try {
+                    this.wireComponentServiceTracker.open();
+                } finally {
+                    this.openingTracker = false;
+                }
                 logger.info("Opening Wire Component Service tracker...done");
             }
 
@@ -183,70 +193,65 @@ public class WireGraphServiceImpl implements ConfigurableComponent, WireGraphSer
         logger.info("Deactivating Wire Service Component...Done");
     }
 
-    private boolean checkWireExistence(final String emitterServicePid, final String receiverServicePid,
-            final int emitterPort, final int receiverPort) throws InvalidSyntaxException {
-        requireNonNull(emitterServicePid, "Emitter Service PID cannot be null");
-        requireNonNull(receiverServicePid, "Receiver Service PID cannot be null");
+    private record Connection(String producer, String consumer, int output, int input) {
+    }
 
+    private Set<Connection> existingConnections() throws InvalidSyntaxException {
+        final Set<Connection> existing = new HashSet<>();
         final Wire[] wires = this.wireAdmin.getWires(null);
-        if (nonNull(wires)) {
-            for (final Wire w : wires) {
-                final Dictionary<?, ?> props = w.getProperties();
-                if (emitterServicePid.equals(props.get(WIREADMIN_PRODUCER_PID))
-                        && receiverServicePid.equals(props.get(WIREADMIN_CONSUMER_PID))
-                        && emitterPort == (Integer) props.get(Constants.WIRE_EMITTER_PORT_PROP_NAME.value())
-                        && receiverPort == (Integer) props.get(Constants.WIRE_RECEIVER_PORT_PROP_NAME.value())) {
-                    return true;
+        if (wires != null) {
+            for (Wire wire : wires) {
+                final Dictionary<?, ?> props = wire.getProperties();
+                // WireAdmin may also contain wires that do not belong to the Kura graph.
+                if (props != null && props.get(WIREADMIN_PRODUCER_PID) instanceof String producer
+                        && props.get(WIREADMIN_CONSUMER_PID) instanceof String consumer
+                        && props.get(Constants.WIRE_EMITTER_PORT_PROP_NAME.value()) instanceof Integer output
+                        && props.get(Constants.WIRE_RECEIVER_PORT_PROP_NAME.value()) instanceof Integer input) {
+                    existing.add(new Connection(producer, consumer, output, input));
                 }
             }
         }
-        return false;
-
+        return existing;
     }
 
-    private void createConfiguration(Collection<ServiceReference<WireComponent>> wireComponentServiceReferences,
-            final MultiportWireConfiguration conf) {
-        requireNonNull(conf, "Wire Configuration cannot be null");
-
-        String emitterPid = conf.getEmitterPid();
-        String receiverPid = conf.getReceiverPid();
-        try {
-            final String emitterServicePid = getServicePidByKuraServicePid(wireComponentServiceReferences, emitterPid);
-            final String receiverServicePid = getServicePidByKuraServicePid(wireComponentServiceReferences,
-                    receiverPid);
-            final int emitterPort = conf.getEmitterPort();
-            final int receiverPort = conf.getReceiverPort();
-            if (nonNull(emitterServicePid) && nonNull(receiverServicePid)) {
-                final boolean found = checkWireExistence(emitterServicePid, receiverServicePid, emitterPort,
-                        receiverPort);
-                if (!found) {
-                    logger.info("Creating wire between {}/{} and {}/{}...", emitterPid, emitterPort, receiverPid,
-                            receiverPort);
-                    final Dictionary<String, Object> properties = new Hashtable<>();
-                    properties.put(Constants.WIRE_EMITTER_PORT_PROP_NAME.value(), emitterPort);
-                    properties.put(Constants.WIRE_RECEIVER_PORT_PROP_NAME.value(), receiverPort);
-                    properties.put(Constants.EMITTER_KURA_SERVICE_PID_PROP_NAME.value(), emitterPid);
-                    properties.put(Constants.RECEIVER_KURA_SERVICE_PID_PROP_NAME.value(), receiverPid);
-                    final Wire wire = this.wireAdmin.createWire(emitterServicePid, receiverServicePid, properties);
-                    conf.setWire(wire);
-                    logger.info("Creating wire.....Done");
-                }
-            }
-
-        } catch (final InvalidSyntaxException e) {
-            logger.error("Error while creating wires configuration...", e);
-        }
-    }
-
-    /**
-     * Create the wires based on the provided wire configurations
-     */
+    /** Rebuild the indexes for each pass so service replacement and port changes are visible. */
     synchronized void createWires() {
+        if (this.openingTracker || this.bundleContext == null || this.currentConfiguration == null
+                || this.currentConfiguration.getWireConfigurations().isEmpty()) {
+            return;
+        }
         try {
-            Collection<ServiceReference<WireComponent>> wireComponentServiceReferences = this.bundleContext
-                    .getServiceReferences(WireComponent.class, null);
-            for (final MultiportWireConfiguration wireConfig : this.currentConfiguration.getWireConfigurations()) {
-                createConfiguration(wireComponentServiceReferences, wireConfig);
+            final Map<String, String> endpoints = new HashMap<>();
+            for (ServiceReference<WireComponent> ref : this.bundleContext.getServiceReferences(WireComponent.class, null)) {
+                if (ref.getProperty(KURA_SERVICE_PID) instanceof String pid
+                        && ref.getProperty(SERVICE_PID) instanceof String servicePid) {
+                    endpoints.putIfAbsent(pid, servicePid);
+                }
+            }
+            if (endpoints.isEmpty()) {
+                return;
+            }
+
+            final Set<Connection> existing = existingConnections();
+            for (MultiportWireConfiguration conf : this.currentConfiguration.getWireConfigurations()) {
+                final String producer = endpoints.get(conf.getEmitterPid());
+                final String consumer = endpoints.get(conf.getReceiverPid());
+                if (producer == null || consumer == null) {
+                    continue;
+                }
+                final Connection key = new Connection(producer, consumer, conf.getEmitterPort(), conf.getReceiverPort());
+                if (!existing.add(key)) {
+                    continue;
+                }
+                final Dictionary<String, Object> properties = new Hashtable<>();
+                properties.put(Constants.WIRE_EMITTER_PORT_PROP_NAME.value(), key.output());
+                properties.put(Constants.WIRE_RECEIVER_PORT_PROP_NAME.value(), key.input());
+                properties.put(Constants.EMITTER_KURA_SERVICE_PID_PROP_NAME.value(), conf.getEmitterPid());
+                properties.put(Constants.RECEIVER_KURA_SERVICE_PID_PROP_NAME.value(), conf.getReceiverPid());
+                final Wire wire = this.wireAdmin.createWire(producer, consumer, properties);
+                conf.setWire(wire);
+                logger.debug("Created wire between {}/{} and {}/{}", conf.getEmitterPid(), key.output(),
+                        conf.getReceiverPid(), key.input());
             }
         } catch (InvalidSyntaxException e) {
             logger.error("Error while creating wires...", e);
@@ -352,6 +357,77 @@ public class WireGraphServiceImpl implements ConfigurableComponent, WireGraphSer
     }
 
     @Override
+    public boolean supportsLayoutUpdate() {
+        return this.configurationService instanceof ConfigurationRevisionService;
+    }
+
+    private static Set<MultiportWireConfiguration> copyEdges(List<MultiportWireConfiguration> input) throws Rejected {
+        Set<MultiportWireConfiguration> edges = new LinkedHashSet<>();
+        for (MultiportWireConfiguration edge : input) {
+            if (edge == null || !edges.add(new MultiportWireConfiguration(edge.getEmitterPid(), edge.getReceiverPid(),
+                    edge.getEmitterPort(), edge.getReceiverPort()))) {
+                throw new Rejected(Reason.INVALID_ARGUMENT);
+            }
+        }
+        return edges;
+    }
+
+    @Override
+    public synchronized void updateLayoutIfUnchanged(String revision, Map<String, Position> moves,
+            List<MultiportWireConfiguration> added, List<MultiportWireConfiguration> removed) throws KuraException {
+        if (this.conditionalOutcomeUncertain) { throw new Rejected(Reason.CONFLICT); }
+        if (revision == null || !revision.matches("[0-9a-f]{64}") || moves == null || moves.size() > 4096
+                || added == null || added.size() > 4096 || removed == null || removed.size() > 4096
+                || moves.isEmpty() && added.isEmpty() && removed.isEmpty()) {
+            throw new Rejected(Reason.INVALID_ARGUMENT);
+        }
+        Map<String, Position> pending = new HashMap<>(moves);
+        Set<MultiportWireConfiguration> additions = copyEdges(added);
+        Set<MultiportWireConfiguration> removals = copyEdges(removed);
+        if (!Collections.disjoint(additions, removals)) { throw new Rejected(Reason.INVALID_ARGUMENT); }
+
+        // The graph owns member IDs, port counts, positions and edges. Derive every
+        // node from its guarded value. No member configuration is read or submitted.
+        var read = revisions().readRevisionView(CONF_PID);
+        if (!revision.equals(read.revision())) { throw new Rejected(Reason.CONFLICT); }
+        var properties = new HashMap<>(read.configuration().getConfigurationProperties());
+        WireGraphConfiguration before = loadWireGraphConfiguration(properties);
+        List<WireComponentConfiguration> nodes = copyAndValidateGraph(before, 4096);
+        for (int i = 0; i < nodes.size(); i++) {
+            WireComponentConfiguration node = nodes.get(i);
+            String pid = node.getConfiguration().getPid();
+            if (pending.containsKey(pid)) {
+                Position point = pending.remove(pid);
+                if (point == null || !Float.isFinite(point.x()) || !Float.isFinite(point.y())
+                        || Math.abs(point.x()) > 1_000_000 || Math.abs(point.y()) > 1_000_000) {
+                    throw new Rejected(Reason.INVALID_ARGUMENT);
+                }
+                var rendering = new HashMap<>(node.getProperties());
+                rendering.put("position.x", point.x());
+                rendering.put("position.y", point.y());
+                nodes.set(i, new WireComponentConfiguration(node.getConfiguration(), rendering));
+            }
+        }
+        Set<MultiportWireConfiguration> edges = new LinkedHashSet<>(before.getWireConfigurations());
+        if (!pending.isEmpty() || !edges.containsAll(removals) || !Collections.disjoint(edges, additions)) {
+            throw new Rejected(Reason.INVALID_ARGUMENT);
+        }
+        edges.removeAll(removals);
+        edges.addAll(additions);
+        if (edges.size() > 4096) { throw new Rejected(Reason.INVALID_ARGUMENT); }
+        WireGraphConfiguration result = new WireGraphConfiguration(nodes, new ArrayList<>(edges));
+        if (!additions.isEmpty()) {
+            validateEdges(result.getWireConfigurations(), nodes.stream().collect(
+                    Collectors.toMap(node -> node.getConfiguration().getPid(), node -> node)));
+        }
+        String json = marshal(result);
+        if (json == null) { throw new Rejected(Reason.INVALID_ARGUMENT); }
+        properties.put(NEW_WIRE_GRAPH_PROPERTY, json);
+        var graph = new ComponentConfigurationImpl(CONF_PID, null, properties);
+        submitGraph(result, List.of(graph), List.of(), Set.of(), Map.of(CONF_PID, revision), !removals.isEmpty());
+    }
+
+    @Override
     public synchronized void updateIfUnchanged(WireGraphConfiguration newConfiguration,
             List<ComponentConfiguration> additionalConfigurations, Map<String, String> expectedRevisions)
             throws KuraException {
@@ -370,7 +446,7 @@ public class WireGraphServiceImpl implements ConfigurableComponent, WireGraphSer
         }
         // A submitted baseline must cover removed members as well as the retained graph.
         if (!guards.keySet().containsAll(before.views().keySet())) { throw new Rejected(Reason.CONFLICT); }
-        List<WireComponentConfiguration> components = copyAndValidateGraph(newConfiguration);
+        List<WireComponentConfiguration> components = copyAndValidateGraph(newConfiguration, 511);
         WireGraphConfiguration result = new WireGraphConfiguration(components,
                 new ArrayList<>(newConfiguration.getWireConfigurations()));
         List<WireComponentConfiguration> current = before.graph().getWireComponentConfigurations();
@@ -419,6 +495,12 @@ public class WireGraphServiceImpl implements ConfigurableComponent, WireGraphSer
         Map<String, Object> graphProperties = new HashMap<>(before.views().get(CONF_PID).configuration().getConfigurationProperties());
         graphProperties.put(NEW_WIRE_GRAPH_PROPERTY, json);
         updates.add(new ComponentConfigurationImpl(CONF_PID, null, graphProperties));
+        submitGraph(result, updates, creations, removed, guards, true);
+    }
+
+    private void submitGraph(WireGraphConfiguration result, List<ComponentConfiguration> updates,
+            List<ConfigurationRevisionService.Creation> creations, Set<String> removed, Map<String, String> guards,
+            boolean reconcileRemovals) throws KuraException {
         try {
             revisions().applyConfigurationPlanIfUnchanged(updates, creations, removed, guards);
         } catch (Rejected e) {
@@ -431,7 +513,9 @@ public class WireGraphServiceImpl implements ConfigurableComponent, WireGraphSer
         }
         try {
             // No tracker/WireAdmin action occurs until all Core baselines were admitted.
-            deleteWiresAfterAdmission(new HashSet<>(result.getWireConfigurations()), removed);
+            if (reconcileRemovals) {
+                deleteWiresAfterAdmission(new HashSet<>(result.getWireConfigurations()), removed);
+            }
             this.currentConfiguration = result;
             // Keep the tracker open: an identical graph property can suppress the
             // CM callback even when an asset was recreated. Its component callbacks
@@ -445,9 +529,9 @@ public class WireGraphServiceImpl implements ConfigurableComponent, WireGraphSer
         }
     }
 
-    private List<WireComponentConfiguration> copyAndValidateGraph(WireGraphConfiguration graph) throws Rejected {
+    private List<WireComponentConfiguration> copyAndValidateGraph(WireGraphConfiguration graph, int limit) throws Rejected {
         if (graph.getWireComponentConfigurations() == null || graph.getWireConfigurations() == null
-                || graph.getWireComponentConfigurations().size() > 511) { throw new Rejected(Reason.INVALID_ARGUMENT); }
+                || graph.getWireComponentConfigurations().size() > limit) { throw new Rejected(Reason.INVALID_ARGUMENT); }
         Map<String, WireComponentConfiguration> members = new HashMap<>();
         List<WireComponentConfiguration> result = new ArrayList<>();
         for (WireComponentConfiguration component : graph.getWireComponentConfigurations()) {
@@ -476,15 +560,20 @@ public class WireGraphServiceImpl implements ConfigurableComponent, WireGraphSer
             WireComponentConfiguration copy = new WireComponentConfiguration(copied, rendering);
             members.put(pid, copy); result.add(copy);
         }
+        validateEdges(graph.getWireConfigurations(), members);
+        return fillRenderingPropertyDefaults(result);
+    }
+
+    private static void validateEdges(List<MultiportWireConfiguration> configurations,
+            Map<String, WireComponentConfiguration> members) throws Rejected {
         Set<MultiportWireConfiguration> edges = new HashSet<>();
-        for (MultiportWireConfiguration edge : graph.getWireConfigurations()) {
+        for (MultiportWireConfiguration edge : configurations) {
             if (edge == null || !members.containsKey(edge.getEmitterPid()) || !members.containsKey(edge.getReceiverPid())
                     || edge.getEmitterPort() < 0 || edge.getReceiverPort() < 0
                     || edge.getEmitterPort() >= (Integer) members.get(edge.getEmitterPid()).getProperties().get(OUTPUT_PORT_COUNT)
                     || edge.getReceiverPort() >= (Integer) members.get(edge.getReceiverPid()).getProperties().get(INPUT_PORT_COUNT)
                     || !edges.add(edge)) { throw new Rejected(Reason.INVALID_ARGUMENT); }
         }
-        return fillRenderingPropertyDefaults(result);
     }
 
     private void deleteWiresAfterAdmission(Set<MultiportWireConfiguration> desired, Set<String> removed) throws KuraException {

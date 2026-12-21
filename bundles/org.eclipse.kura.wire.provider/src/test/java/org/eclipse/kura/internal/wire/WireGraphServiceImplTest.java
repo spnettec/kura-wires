@@ -154,6 +154,75 @@ public class WireGraphServiceImplTest {
         verify(wireAdmin, times(1)).createWire(eq(emitterPid), eq(receiverPid), any(Dictionary.class));
     }
 
+    @SuppressWarnings("unchecked")
+    private static ServiceReference<WireComponent> endpoint(String pid, String servicePid) {
+        ServiceReference<WireComponent> reference = mock(ServiceReference.class);
+        when(reference.getProperty("kura.service.pid")).thenReturn(pid);
+        when(reference.getProperty("service.pid")).thenReturn(servicePid);
+        return reference;
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void trackerReplayIsBatchedAndLateEndpointsUseFreshReferences() throws Exception {
+        var service = getWireGraphServiceImpl(new HashMap<>());
+        var component = componentContext();
+        var context = component.getBundleContext();
+        var admin = mock(WireAdmin.class);
+        TestUtil.setFieldValue(service, "wireAdmin", admin);
+        var emitter = endpoint("emitterPid", "source");
+        var other = endpoint("unrelated", "noise");
+        var receiver = endpoint("receiverPid", "target");
+        var refs = new ArrayList<>(List.of(emitter, other));
+        when(context.getServiceReferences(WireComponent.class, null)).thenReturn(refs);
+        when(context.getServiceReferences(WireComponent.class.getName(), null))
+                .thenReturn(new ServiceReference[] {emitter, other});
+        when(context.getService(emitter)).thenReturn(mock(WireComponent.class));
+        when(context.getService(other)).thenReturn(mock(WireComponent.class));
+        when(admin.createWire(any(), any(), any())).thenReturn(mock(Wire.class));
+        service.activate(component, Map.of(WIRE_GRAPH_PROPERTY_NAME, SIMPLE_GRAPH));
+        verify(context).getService(emitter);
+        verify(context).getService(other);
+        verify(context).getServiceReferences(WireComponent.class, null);
+        verify(admin, times(0)).createWire(any(), any(), any());
+
+        refs.add(receiver);
+        new WireComponentTrackerCustomizer(context, service).addingService(receiver);
+        verify(admin).createWire(eq("source"), eq("target"), any());
+        refs.set(2, endpoint("receiverPid", "replacement"));
+        service.createWires();
+        verify(admin).createWire(eq("source"), eq("replacement"), any());
+    }
+
+    @Test
+    public void existingAndDuplicateWiresAreComparedByBothPidsAndPorts() throws Exception {
+        var service = getWireGraphServiceImpl(new HashMap<>());
+        var component = componentContext();
+        var context = component.getBundleContext();
+        var admin = mock(WireAdmin.class);
+        TestUtil.setFieldValue(service, "wireAdmin", admin);
+        var endpoints = List.of(endpoint("emitterPid", "s"), endpoint("receiverPid", "r"));
+        when(context.getServiceReferences(WireComponent.class, null)).thenReturn(endpoints);
+        var existing = mock(Wire.class);
+        Dictionary<String, Object> props = new Hashtable<>();
+        props.put(Constants.WIRE_EMITTER_PORT_PROP_NAME.value(), 0);
+        props.put(Constants.WIRE_RECEIVER_PORT_PROP_NAME.value(), 0);
+        props.put(WireConstants.WIREADMIN_PRODUCER_PID, "s");
+        props.put(WireConstants.WIREADMIN_CONSUMER_PID, "r");
+        when(existing.getProperties()).thenReturn(props);
+        var unrelated = mock(Wire.class);
+        when(unrelated.getProperties()).thenReturn(new Hashtable<>());
+        when(admin.getWires(null)).thenReturn(new Wire[] { unrelated, existing });
+        when(admin.createWire(any(), any(), any())).thenReturn(mock(Wire.class));
+        var graph = SIMPLE_GRAPH.substring(0, SIMPLE_GRAPH.indexOf("\"wires\":[")) + "\"wires\":[";
+        var link = SIMPLE_GRAPH.substring(graph.length(), SIMPLE_GRAPH.length() - 2);
+        var more = link.replace("\"receiverPort\":0", "\"receiverPort\":1");
+        graph += String.join(",", link, more, more, link.replace("\"emitterPort\":0", "\"emitterPort\":1")) + "]}";
+        service.activate(component, Map.of(WIRE_GRAPH_PROPERTY_NAME, graph));
+        verify(admin).getWires(null);
+        verify(admin, times(2)).createWire(eq("s"), eq("r"), any());
+    }
+
     @Test
     public void testWireGraphUpdate() throws KuraException, NoSuchFieldException, InvalidSyntaxException {
         ConfigurationService configurationService = mock(ConfigurationService.class);

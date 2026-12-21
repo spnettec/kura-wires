@@ -191,4 +191,69 @@ class WireGraphConditionalUpdateTest {
         }
         assertEquals(1,f.plans);
     }
+
+    @Test void thousandMemberLayoutOnlyDispatchesOneGuardedPid() throws Exception {
+        var f = new Fixture();
+        List<WireComponentConfiguration> nodes = new ArrayList<>();
+        List<MultiportWireConfiguration> links = new ArrayList<>();
+        for (int i = 0; i < 1000; i++) {
+            nodes.add(component("asset" + i, ASSET, 1, 1));
+            if (i % 4 != 0) links.add(new MultiportWireConfiguration("asset" + (i-1), "asset" + i, 0, 0));
+        }
+        f.setGraph(new WireGraphConfiguration(nodes, links));
+        String base = f.token(GRAPH);
+        var move = Map.of("asset999", new WireGraphService.Position(308, -4));
+        f.service.updateLayoutIfUnchanged(base, move, List.of(), List.of());
+        verifyNoInteractions(f.admin);
+        verify(f.revisions, never()).readRevisionViews(anySet());
+        assertEquals(Map.of(GRAPH, base), f.guards);
+        assertEquals(1, f.updates.size());
+        assertTrue(f.creations.isEmpty() && f.deletions.isEmpty());
+        assertEquals(GRAPH, f.updates.get(0).getPid());
+        var result = JSON.unmarshal((String) f.updates.get(0).getConfigurationProperties().get("WireGraph"),
+                WireGraphConfiguration.class);
+        assertEquals(1000, result.getWireComponentConfigurations().size());
+        assertEquals(308f, result.getWireComponentConfigurations().get(999).getProperties().get("position.x"));
+        assertEquals(links, result.getWireConfigurations());
+        assertEquals(Reason.CONFLICT, assertThrows(Rejected.class,
+                () -> f.service.updateLayoutIfUnchanged(base, move, List.of(), List.of())).getReason());
+        assertEquals(1, f.plans);
+        f.assertNoLegacyWrites();
+    }
+
+    @Test void edgesAndMovesAreCheckedAgainstPersistedMembersBeforeDispatch() throws Exception {
+        var f = new Fixture();
+        String base = f.token(GRAPH);
+        var link = graph().getWireConfigurations().get(0);
+        for (var edge : List.of(link, new MultiportWireConfiguration("emitter","receiver",1,0),
+                new MultiportWireConfiguration("other","receiver",0,0))) {
+            assertThrows(Rejected.class, () -> f.service.updateLayoutIfUnchanged(base, Map.of(), List.of(edge), List.of()));
+        }
+        assertThrows(Rejected.class, () -> f.service.updateLayoutIfUnchanged(base,
+                Map.of("missing",new WireGraphService.Position(0,1)), List.of(), List.of()));
+        assertThrows(Rejected.class, () -> f.service.updateLayoutIfUnchanged(base,
+                Map.of("receiver",new WireGraphService.Position(Float.NaN,1)), List.of(), List.of()));
+        assertThrows(Rejected.class, () -> f.service.updateLayoutIfUnchanged(base, Map.of(), List.of(), List.of(link,link)));
+        assertEquals(0, f.plans);
+        verifyNoInteractions(f.admin);
+        f.service.updateLayoutIfUnchanged(base, Map.of(), List.of(), List.of(link));
+        verify(f.admin).getWires(null);
+        f.service.updateLayoutIfUnchanged(f.token(GRAPH), Map.of(), List.of(link), List.of());
+        assertEquals(2, f.plans);
+        f.assertNoLegacyWrites();
+    }
+
+    @Test void graphOnlyWriteRespectsFinalCasAndUncertainSubmissions() throws Exception {
+        var f = new Fixture();
+        var remove = graph().getWireConfigurations();
+        f.coreReject = true;
+        assertThrows(Rejected.class, () -> f.service.updateLayoutIfUnchanged(f.token(GRAPH), Map.of(), List.of(), remove));
+        f.coreReject = false;
+        f.coreUnknown = true;
+        assertFalse(assertThrows(KuraException.class,
+                () -> f.service.updateLayoutIfUnchanged(f.token(GRAPH), Map.of(), List.of(), remove)) instanceof Rejected);
+        assertThrows(Rejected.class, () -> f.service.updateLayoutIfUnchanged(f.token(GRAPH), Map.of(), List.of(), remove));
+        assertEquals(2, f.plans);
+        verifyNoInteractions(f.admin);
+    }
 }
